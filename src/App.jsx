@@ -191,21 +191,45 @@ export default function WarragulMentionTracker() {
       skipEmptyLines: true,
       complete: (res) => {
         const norm = (s) => (s || "").toString().trim();
+        const numOf = (v) => Number(norm(v).replace(/[,\s]/g, "")) || 0;
+        const parseDate = (raw) => {
+          const s = norm(raw);
+          if (!s || /lifetime/i.test(s)) return "";
+          const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+          if (iso) return `${iso[1]}-${iso[2].padStart(2, "0")}-${iso[3].padStart(2, "0")}`;
+          const mdy = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+          if (mdy) {
+            // Meta exports use MM/DD/YYYY; flip if the first number can't be a month
+            const [, a, b, y] = mdy;
+            const mm = Number(a) > 12 ? b : a;
+            const dd = Number(a) > 12 ? a : b;
+            return `${y}-${mm.padStart(2, "0")}-${dd.padStart(2, "0")}`;
+          }
+          const d = new Date(s);
+          return isNaN(d) ? "" : d.toISOString().slice(0, 10);
+        };
         const rows = res.data
           .map((r) => {
             const lower = {};
             Object.keys(r).forEach((k) => (lower[k.toLowerCase().trim()] = r[k]));
-            const date = norm(lower.date || lower["publish date"] || lower["created"]).slice(0, 10);
+            // Prefer real per-post date columns; Meta's "Date" column often just says "Lifetime"
+            const date = parseDate(
+              lower["publish time"] || lower["publish date"] || lower["created time"] ||
+              lower["creation time"] || lower.created || lower.date
+            );
             if (!date) return null;
+            const engagement =
+              numOf(lower.engagement || lower.engagements || lower["post engagements"]) ||
+              numOf(lower.reactions) + numOf(lower.comments) + numOf(lower.shares);
             return {
               id: uid(),
               date,
               entity: ENTITIES.includes(norm(lower.entity)) ? norm(lower.entity) : "Both",
-              platform: PLATFORMS.find((p) => p.toLowerCase().startsWith(norm(lower.platform).toLowerCase().slice(0, 4))) || norm(lower.platform) || "Other",
-              source: norm(lower.source || lower.account || lower.page || lower["post title"]) || "Imported",
+              platform: PLATFORMS.find((p) => p.toLowerCase().startsWith(norm(lower.platform).toLowerCase().slice(0, 4))) || norm(lower.platform) || "Facebook",
+              source: norm(lower.source || lower.account || lower["page name"] || lower.page || lower["post title"] || lower.title || lower.description).slice(0, 80) || "Imported",
               type: TYPES.includes(norm(lower.type)) ? norm(lower.type) : "Club post",
-              reach: Number(norm(lower.reach || lower.impressions || lower["people reached"]).replace(/[,\s]/g, "")) || 0,
-              engagement: Number(norm(lower.engagement || lower.engagements || lower.reactions).replace(/[,\s]/g, "")) || 0,
+              reach: numOf(lower.reach) || numOf(lower.impressions) || numOf(lower["people reached"]),
+              engagement,
               sentiment: SENTIMENTS.includes(norm(lower.sentiment)) ? norm(lower.sentiment) : "Neutral",
               url: norm(lower.url || lower.link || lower.permalink),
               notes: norm(lower.notes),
@@ -213,10 +237,17 @@ export default function WarragulMentionTracker() {
           })
           .filter(Boolean);
         if (rows.length) persist([...rows, ...mentions]);
-        setImportReport(`${rows.length} of ${res.data.length} rows imported${rows.length < res.data.length ? " (rows without a date were skipped)" : ""}`);
+        setImportReport(`${rows.length} of ${res.data.length} rows imported${rows.length < res.data.length ? " (rows without a usable post date were skipped)" : ""}`);
       },
       error: () => setImportReport("Could not read that file — make sure it's a CSV"),
     });
+  };
+
+  const clearAll = () => {
+    if (window.confirm(`Delete all ${mentions.length} mentions? Export a CSV backup first if you want to keep them. The server also keeps one automatic backup of the previous state.`)) {
+      persist([]);
+      setImportReport(null);
+    }
   };
 
   // ---- styles ----
@@ -352,13 +383,14 @@ export default function WarragulMentionTracker() {
                 {label("Mentions by month")}
                 <div style={{ height: 220 }}>
                   <ResponsiveContainer>
-                    <BarChart data={stats.monthly} margin={{ top: 8, right: 8, left: -20, bottom: 0 }}>
+                    <BarChart data={stats.monthly} margin={{ top: 8, right: -10, left: -20, bottom: 0 }}>
                       <CartesianGrid stroke={C.line} vertical={false} />
                       <XAxis dataKey="month" tick={{ fontSize: 11, fill: C.mut }} tickLine={false} axisLine={{ stroke: C.line }} />
-                      <YAxis tick={{ fontSize: 11, fill: C.mut }} tickLine={false} axisLine={false} allowDecimals={false} />
+                      <YAxis yAxisId="mentions" tick={{ fontSize: 11, fill: C.mut }} tickLine={false} axisLine={false} allowDecimals={false} />
+                      <YAxis yAxisId="reach" orientation="right" tick={{ fontSize: 11, fill: C.orange }} tickFormatter={fmt} tickLine={false} axisLine={false} />
                       <Tooltip formatter={(v, n) => [fmt(v), n]} contentStyle={{ border: `1px solid ${C.line}`, fontSize: 12 }} />
-                      <Bar dataKey="mentions" fill={C.ink} />
-                      <Bar dataKey="reach" fill={C.orange} />
+                      <Bar yAxisId="mentions" dataKey="mentions" fill={C.ink} />
+                      <Bar yAxisId="reach" dataKey="reach" fill={C.orange} />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
@@ -504,6 +536,17 @@ export default function WarragulMentionTracker() {
               <button onClick={exportCSV} className="px-5 py-2 text-white text-sm"
                 style={{ background: C.ink, ...disp, letterSpacing: "0.06em", textTransform: "uppercase" }}>
                 Download CSV ({mentions.length} rows)
+              </button>
+            </div>
+            <div className="bg-white p-5 md:col-span-2" style={{ border: `1px solid ${C.red}` }}>
+              {label("Start over")}
+              <p className="text-sm mb-3" style={{ color: C.mut }}>
+                Bad import? This deletes every mention so you can re-import cleanly. The server keeps one automatic
+                backup of the previous state, but export a CSV first to be safe.
+              </p>
+              <button onClick={clearAll} className="px-5 py-2 text-sm"
+                style={{ background: "#fff", color: C.red, border: `1px solid ${C.red}`, ...disp, letterSpacing: "0.06em", textTransform: "uppercase" }}>
+                Delete all mentions
               </button>
             </div>
           </div>
