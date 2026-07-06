@@ -1,6 +1,6 @@
 {
   // Deploy with: npx wrangler deploy
-  "name": "warragul-courtside",
+  "name": "courtside",
   "main": "worker/index.js",
   "compatibility_date": "2025-06-01",
   "assets": {
